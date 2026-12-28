@@ -9,9 +9,12 @@ on:
       - entrypoint.sh
       - .github/workflows/build.yml
   schedule:
-    # Daily upstream-digest check for debian:trixie-slim. A new digest also
-    # means a rebuild that picks up Debian's security updates for the packages.
+    # Daily upstream-digest check for debian:trixie-slim.
     - cron: '17 16 * * *'
+    # Weekly rebuild whatever the digest: the base image has no CUPS or
+    # Ghostscript in it, so their security updates don't change it. Keep in step
+    # with WEEKLY_REBUILD.
+    - cron: '47 16 * * 6'
   workflow_dispatch: {}
 
 # Cancel a superseded run, but keep push/schedule/dispatch runs from
@@ -28,6 +31,7 @@ env:
   UPSTREAM_IMAGE: debian:trixie-slim
   IMAGE_NAME: ghcr.io/${{ github.repository }}
   DIGEST_FILE: .cache/upstream-digest
+  WEEKLY_REBUILD: '47 16 * * 6'
 
 jobs:
   build:
@@ -51,18 +55,22 @@ jobs:
 
       - name: Get upstream image digest
         id: upstream
+        shell: bash # with pipefail, so a failed inspect isn't hashed as a digest
         run: |
           digest="$(docker buildx imagetools inspect "$UPSTREAM_IMAGE" --format '{{json .Manifest}}' | sha256sum | cut -d' ' -f1)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Compare against last-known digest
         id: compare
+        env:
+          DIGEST: ${{ steps.upstream.outputs.digest }}
+          SCHEDULE: ${{ github.event.schedule }} # empty unless the run is scheduled
         run: |
           stored=""
           if [ -f "$DIGEST_FILE" ]; then
             stored="$(cat "$DIGEST_FILE")"
           fi
-          if [ "$stored" = "${{ steps.upstream.outputs.digest }}" ] && [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "$stored" = "$DIGEST" ] && [ -n "$SCHEDULE" ] && [ "$SCHEDULE" != "$WEEKLY_REBUILD" ]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
